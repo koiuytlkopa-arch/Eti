@@ -23,6 +23,31 @@ jobs:
           exec > >(tee -a "$GITHUB_WORKSPACE/build.log") 2>&1
           trap 'sleep 2' EXIT
           gradle -p __apk__ assembleDebug --no-daemon
+      - name: Verify APK
+        run: |
+          exec > >(tee -a "$GITHUB_WORKSPACE/build.log") 2>&1
+          trap 'sleep 2' EXIT
+          APK=$(find . -path '*outputs*' -name '*.apk' | sort | grep -E 'universal|arm64' | head -1)
+          [ -n "$APK" ] || APK=$(find . -path '*outputs*' -name '*.apk' | sort | head -1)
+          [ -n "$APK" ] || { echo 'VERIFY: no apk found'; exit 1; }
+          AAPT=$(ls $ANDROID_HOME/build-tools/*/aapt2 | sort -V | tail -1)
+          "$AAPT" dump badging "$APK" > /tmp/badging.txt || { echo 'VERIFY: apk unreadable'; exit 1; }
+          "$AAPT" dump permissions "$APK" > /tmp/perms.txt || true
+          grep -q "launchable-activity" /tmp/badging.txt || { echo 'VERIFY: no launchable activity'; exit 1; }
+          EXC="--exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.gradle --exclude-dir=outputs --exclude=*.min.js"
+          INC="--include=*.js --include=*.html --include=*.java --include=*.kt --include=*.dart --include=*.py --include=*.ts --include=*.tsx"
+          has(){ grep -rIqE "$1" $EXC $INC . 2>/dev/null; }
+          need(){ grep -qE "android.permission.($3)'" /tmp/perms.txt || { echo "::warning::code uses $1 but permission $2 is missing in APK"; echo "- ⚠️ الكود يستخدم $1 لكن إذن $2 غير موجود" >> /tmp/warn.txt; echo "$2" >> /tmp/miss.txt; }; }
+          has 'getUserMedia\(|ImageCapture|CameraX' && need camera CAMERA CAMERA
+          has 'getUserMedia\([^)]*audio|MediaRecorder|AudioRecord' && need microphone RECORD_AUDIO RECORD_AUDIO
+          has 'geolocation\.|LocationManager|FusedLocation' && need location ACCESS_FINE_LOCATION 'ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION'
+          has 'fetch\(|XMLHttpRequest|WebSocket' && need internet INTERNET INTERNET
+          PKG=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" /tmp/badging.txt | head -1)
+          MIN=$(sed -n "s/^sdkVersion:'\([0-9]*\)'.*/\1/p" /tmp/badging.txt | head -1)
+          { echo "### فحص الـ APK"; echo "- الحزمة: $PKG"; echo "- minSdk: $MIN"; echo "- الأذونات:"; sed -n "s/^uses-permission: name='\(.*\)'.*/  - \1/p" /tmp/perms.txt; [ -f /tmp/warn.txt ] && { echo "تحذيرات:"; cat /tmp/warn.txt; }; } > /tmp/report.md
+          cat /tmp/report.md >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/report.md
+          if [ -s /tmp/miss.txt ]; then echo "VERIFY_MISSING_PERM:$(sort -u /tmp/miss.txt | tr '\n' ' ')"; exit 1; fi
       - name: Publish APK
         env:
           GH_TOKEN: ${{ github.token }}
@@ -34,7 +59,7 @@ jobs:
           [ -n "$APK" ] || { echo 'no apk found'; exit 1; }
           case "$APK" in *unsigned*) BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1); keytool -genkeypair -keystore /tmp/k.jks -storepass android -keypass android -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname CN=a > /dev/null 2>&1; "$BT/apksigner" sign --ks /tmp/k.jks --ks-pass pass:android --out signed.apk "$APK" && APK=signed.apk;; esac
           cp "$APK" app.apk
-          gh release create "v${{ github.run_number }}" app.apk --title "Build ${{ github.run_number }}" --notes APK --latest
+          gh release create "v${{ github.run_number }}" app.apk --title "Build ${{ github.run_number }}" --notes-file /tmp/report.md --latest
       - name: Save log
         if: failure()
         run: |

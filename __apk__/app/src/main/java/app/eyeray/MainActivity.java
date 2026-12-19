@@ -16,7 +16,7 @@ public class MainActivity extends Activity {
     private String geoOrigin;
     private int retries = 0;
 
-    private static final String ENTRY = "sky-parkour_(8).html";
+    private static final String ENTRY = "index.html";
     private WebResourceResponse asset(String p) throws IOException {
         InputStream in = getAssets().open("www" + p);
         String ext = MimeTypeMap.getFileExtensionFromUrl(p);
